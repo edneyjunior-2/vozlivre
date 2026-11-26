@@ -8,8 +8,17 @@ import AppKit
 enum TextInjector {
 
     static func inserir(_ texto: String) {
-        let normalizado = texto.precomposedStringWithCanonicalMapping // NFC
+        var normalizado = texto.precomposedStringWithCanonicalMapping // NFC
         guard !normalizado.isEmpty else { return }
+
+        // Ditados seguidos saíam colados ("frase um.Frase dois"): o motor devolve o
+        // texto sem espaço nas pontas.
+        if precisaEspacoAntes(de: normalizado) {
+            normalizado = " " + normalizado
+        }
+        ultimaInsercao = (pid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                          quando: Date(),
+                          terminouEmEspaco: normalizado.last?.isWhitespace ?? false)
 
         let pasteboard = NSPasteboard.general
 
@@ -47,6 +56,77 @@ enum TextInjector {
         NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
         NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
     ]
+
+    // MARK: Espaço entre ditados
+
+    private static var ultimaInsercao: (pid: pid_t?, quando: Date, terminouEmEspaco: Bool)?
+
+    /// Sem informação do cursor, só junta com espaço se o ditado anterior foi no
+    /// mesmo app há pouco tempo — um campo novo, vazio, não deve ganhar espaço.
+    private static let janelaContinuacao: TimeInterval = 20
+
+    /// Pontuação que gruda na palavra anterior: não leva espaço antes.
+    private static let grudaNaAnterior: Set<Character> = [".", ",", ";", ":", "!", "?", ")", "]", "}", "…", "%"]
+    /// Depois destes, a palavra seguinte também vem grudada.
+    private static let abreGrupo: Set<Character> = ["(", "[", "{", "\"", "'", "“", "‘", "/", "@", "#"]
+
+    private static func precisaEspacoAntes(de texto: String) -> Bool {
+        if let primeiro = texto.first, grudaNaAnterior.contains(primeiro) { return false }
+
+        // 1. O que está de fato antes do cursor, lido pela Acessibilidade.
+        switch caractereAntesDoCursor() {
+        case .inicioDoCampo:
+            return false
+        case .caractere(let c):
+            return !(c.isWhitespace || abreGrupo.contains(c))
+        case .desconhecido:
+            break
+        }
+
+        // 2. Apps que não expõem o cursor (alguns Electron, terminais): continuação
+        //    recente no mesmo app.
+        guard let ultima = ultimaInsercao,
+              !ultima.terminouEmEspaco,
+              Date().timeIntervalSince(ultima.quando) < janelaContinuacao,
+              let pid = ultima.pid,
+              pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
+        else { return false }
+        return true
+    }
+
+    private enum AntesDoCursor {
+        case inicioDoCampo
+        case caractere(Character)
+        case desconhecido
+    }
+
+    private static func caractereAntesDoCursor() -> AntesDoCursor {
+        let sistema = AXUIElementCreateSystemWide()
+        // Roda no main thread: um app travado não pode segurar o VozLivre (padrão ~6 s).
+        AXUIElementSetMessagingTimeout(sistema, 0.25)
+        var focoRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(sistema, kAXFocusedUIElementAttribute as CFString, &focoRef) == .success,
+              let focoRef, CFGetTypeID(focoRef) == AXUIElementGetTypeID()
+        else { return .desconhecido }
+        let foco = focoRef as! AXUIElement
+
+        var faixaRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(foco, kAXSelectedTextRangeAttribute as CFString, &faixaRef) == .success,
+              let faixaRef, CFGetTypeID(faixaRef) == AXValueGetTypeID()
+        else { return .desconhecido }
+        var faixa = CFRange()
+        guard AXValueGetValue(faixaRef as! AXValue, .cfRange, &faixa) else { return .desconhecido }
+        if faixa.location <= 0 { return .inicioDoCampo }
+
+        var anterior = CFRange(location: faixa.location - 1, length: 1)
+        guard let anteriorValor = AXValueCreate(.cfRange, &anterior) else { return .desconhecido }
+        var textoRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(foco, kAXStringForRangeParameterizedAttribute as CFString,
+                                                         anteriorValor, &textoRef) == .success,
+              let s = textoRef as? String, let c = s.last
+        else { return .desconhecido }
+        return .caractere(c)
+    }
 
     private static func colarViaCmdV() {
         let src = CGEventSource(stateID: .combinedSessionState)
