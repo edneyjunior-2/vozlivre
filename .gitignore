@@ -6,6 +6,8 @@ build/
 # Motor e modelos: gerados/baixados por scripts/preparar.sh.
 # Os modelos têm entre 1 e 3 GB e não cabem no Git.
 Vendor/
+# Clone e compilação do whisper.cpp (scripts/preparar.sh).
+.preparar/
 
 # macOS
 .DS_Store
