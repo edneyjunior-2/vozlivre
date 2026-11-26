@@ -8,6 +8,10 @@ final class DictationController {
     private let recorder = AudioRecorder()
     private let engine: TranscriptionEngine = WhisperTranscriptionEngine()
     private(set) var gravando = false
+    /// Transcrições ainda em andamento. Dá pra começar a falar de novo antes da
+    /// anterior terminar; a que termina só pode devolver a UI ao "pronto" quando
+    /// não há gravação nova nem outra transcrição na fila.
+    private var transcricoesPendentes = 0
 
     /// Callbacks para a UI refletir o estado e mensagens.
     var onEstado: ((AppState) -> Void)?
@@ -101,6 +105,7 @@ final class DictationController {
         // que o usuário sente — o cronômetro interno do motor ignora conversão de
         // áudio, carga e inserção do texto.
         let inicio = Date()
+        transcricoesPendentes += 1
         Task {
             do {
                 let texto = try await engine.transcrever(buffers: coletado.buffers,
@@ -111,8 +116,17 @@ final class DictationController {
             } catch {
                 onMensagem?("Transcrição falhou: \(error)")
             }
-            VoiceHUD.shared.esconder()
-            onEstado?(.ocioso)
+            transcricoesPendentes -= 1
+            // Se uma gravação nova já começou, a pílula e o estado são dela: esconder
+            // aqui deixaria o microfone aberto com a UI dizendo "pronto".
+            if gravando {
+                onEstado?(.gravando)
+            } else if transcricoesPendentes > 0 {
+                onEstado?(.transcrevendo)
+            } else {
+                VoiceHUD.shared.esconder()
+                onEstado?(.ocioso)
+            }
         }
     }
 }

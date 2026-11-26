@@ -16,18 +16,37 @@ enum TextInjector {
         // 1. Salva o conteúdo anterior (todos os itens/tipos).
         let backup = salvarPasteboard(pasteboard)
 
-        // 2. Coloca o texto ditado.
-        pasteboard.clearContents()
+        // 2. Coloca o texto ditado, só neste Mac (sem Universal Clipboard pros outros
+        //    aparelhos) e marcado como passageiro/sigiloso, pra gerenciadores de
+        //    clipboard não guardarem cada ditado no histórico.
+        //    Convenção: http://nspasteboard.org
+        _ = pasteboard.prepareForNewContents(with: .currentHostOnly)   // também limpa
         pasteboard.setString(normalizado, forType: .string)
+        for marca in marcasPassageiro {
+            pasteboard.setData(Data(), forType: marca)
+        }
+        let contagemDoDitado = pasteboard.changeCount
 
         // 3. Simula Cmd+V.
         colarViaCmdV()
 
-        // 4. Restaura o clipboard anterior após um pequeno delay (deixa o Cmd+V consumir).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        // 4. Restaura o clipboard anterior depois que o Cmd+V foi consumido. Se nesse
+        //    meio-tempo alguém copiou outra coisa (changeCount mudou), não mexe: o que
+        //    está lá agora é mais novo que o backup.
+        DispatchQueue.main.asyncAfter(deadline: .now() + atrasoRestauracao) {
+            guard pasteboard.changeCount == contagemDoDitado else { return }
             restaurarPasteboard(pasteboard, itens: backup)
         }
     }
+
+    /// Tempo para o app em foco ler o clipboard depois do Cmd+V. Com 0,25 s, apps
+    /// lentos (Electron, navegador ocupado) chegavam a colar o conteúdo antigo.
+    private static let atrasoRestauracao: TimeInterval = 0.6
+
+    private static let marcasPassageiro: [NSPasteboard.PasteboardType] = [
+        NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
+    ]
 
     private static func colarViaCmdV() {
         let src = CGEventSource(stateID: .combinedSessionState)
@@ -56,8 +75,10 @@ enum TextInjector {
     }
 
     private static func restaurarPasteboard(_ pb: NSPasteboard, itens: [[NSPasteboard.PasteboardType: Data]]) {
-        guard !itens.isEmpty else { return }
+        // Clipboard estava vazio antes do ditado: volta a ficar vazio, em vez de o
+        // texto ditado ficar lá pra sempre.
         pb.clearContents()
+        guard !itens.isEmpty else { return }
         let novos: [NSPasteboardItem] = itens.map { dict in
             let item = NSPasteboardItem()
             for (tipo, data) in dict {
