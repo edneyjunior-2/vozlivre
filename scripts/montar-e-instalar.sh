@@ -1,13 +1,36 @@
 #!/bin/bash
-# Monta o VozLivre.app, assina (incluindo o whisper-cli embutido), instala em
-# /Applications e abre na barra de menu.
+# Monta o VozLivre.app, assina, instala em /Applications e abre na barra de menu.
+#
+# A assinatura usa a sua identidade de desenvolvedor Apple. Para descobrir a sua:
+#   security find-identity -v -p codesigning
+# e então exporte antes de rodar:
+#   export VOZLIVRE_IDENTITY="Apple Development: Seu Nome (XXXXXXXXXX)"
+#
+# Sem conta de desenvolvedor: crie nas Chaves um certificado autoassinado de
+# assinatura de código chamado "VozLivre Local" (Acesso às Chaves → Assistente de
+# Certificado → Criar um Certificado, tipo "Assinatura de Código"). O script o usa
+# sozinho. Com assinatura estável, o macOS mantém Microfone e Acessibilidade
+# entre reinstalações.
+#
+# Sem nada disso, o script assina localmente (ad-hoc): funciona, mas cada
+# reinstalação muda a assinatura e o macOS passa a ignorar as permissões dadas
+# (a chave continua ligada nos Ajustes, mas não vale). Aí é preciso:
+#   tccutil reset Accessibility com.edneyjunior.vozlivre
+#   tccutil reset Microphone com.edneyjunior.vozlivre
 set -e
 
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
 APP="VozLivre.app"
 BUILD_DIR="$PROJ/build"
 APP_PATH="$BUILD_DIR/$APP"
-IDENTITY="Apple Development: Edney Viana Paixao Junior (5R52S8LYZL)"
+if [ -n "$VOZLIVRE_IDENTITY" ]; then
+  IDENTITY="$VOZLIVRE_IDENTITY"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"VozLivre Local"'; then
+  IDENTITY="VozLivre Local"
+else
+  IDENTITY="-"   # ad-hoc
+  echo "⚠️  Assinando ad-hoc: as permissões do macOS podem resetar a cada instalação."
+fi
 
 cd "$PROJ"
 

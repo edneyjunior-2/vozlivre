@@ -533,8 +533,17 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func gravarNovoAtalho() {
-        ShortcutRecorder.shared.abrir { [weak self] atalho in
-            self?.aplicarAtalho(atalho)
+        // Desliga o atalho atual enquanto o gravador está aberto: senão, tocar
+        // Caps Lock 2x pra regravar o mesmo atalho também disparava um ditado de
+        // verdade, que ficava gravando depois que a janela fechava.
+        HotkeyManager.shared.desregistrar()
+        var capturado: Atalho?
+        ShortcutRecorder.shared.abrir { atalho in capturado = atalho }   // modal: volta só ao fechar
+        if let capturado {
+            aplicarAtalho(capturado)
+        } else if !HotkeyManager.shared.registrar(atalhoAtual) {
+            ultimaMensagem = "Atalho \(atalhoAtual.nome) em uso pelo sistema — escolha outro."
+            montarMenu()
         }
     }
 

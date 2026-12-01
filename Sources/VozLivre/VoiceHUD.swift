@@ -13,6 +13,9 @@ final class VoiceHUD {
 
     private var painel: NSPanel?
     private var onda: OndaView?
+    /// Muda a cada aparecer/esconder. O fim do fade-out só tira o painel da tela se
+    /// ninguém o reabriu durante a animação.
+    private var geracao = 0
 
     /// Tamanho de referência, pensado para uma tela de ~1100 pontos de altura.
     /// Em monitores de alta resolução SEM escalonamento (4K em modo nativo, 2160
@@ -51,11 +54,16 @@ final class VoiceHUD {
     func esconder() {
         onda?.pararAnimacao()
         guard let painel else { return }
+        geracao += 1
+        let minha = geracao
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.18
             painel.animator().alphaValue = 0
-        } completionHandler: { [weak painel] in
-            painel?.orderOut(nil)
+        } completionHandler: { [weak self, weak painel] in
+            MainActor.assumeIsolated {
+                guard let self, self.geracao == minha else { return }
+                painel?.orderOut(nil)
+            }
         }
     }
 
@@ -88,6 +96,7 @@ final class VoiceHUD {
 
     private func aparecer() {
         guard let painel else { return }
+        geracao += 1
         posicionar(painel)
         painel.alphaValue = 0
         painel.orderFrontRegardless()
