@@ -1,3 +1,4 @@
+import NucleoVoz
 import AppKit
 
 /// Janela pra você listar as palavras que o app costuma errar — nomes de produto,

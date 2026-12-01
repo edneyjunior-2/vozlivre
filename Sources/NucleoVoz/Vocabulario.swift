@@ -5,7 +5,7 @@ import Foundation
 /// É a alavanca mais forte pra ditado em português com termos em inglês no meio:
 /// sem essa dica, o modelo aportuguesa foneticamente o que ouve — "webhook" vira
 /// "e-book", "rollback" vira "um roubo aqui", "push" vira "pus".
-enum Vocabulario {
+public enum Vocabulario {
 
     /// Frase de contexto. Fica fixa: nos testes, instrução demais compete com o
     /// vocabulário e piora o resultado — o que ajuda mesmo é a lista de termos.
@@ -13,13 +13,29 @@ enum Vocabulario {
         + "com pontuação. Termos de tecnologia ficam em inglês, como no original: "
 
     /// Termos que o Whisper mais erra em fala pt-BR misturada com inglês.
-    static let termosPadrao = [
-        "deploy", "build", "branch", "feature branch", "pull request", "merge",
-        "commit", "push", "rollback", "hotfix", "script", "webhook", "endpoint",
-        "timeout", "token", "cache", "log", "backup", "upload", "download",
-        "backend", "frontend", "API", "dashboard", "layout", "template",
-        "code review", "feedback", "login", "bug", "sprint", "deadline",
-        "Slack", "GitHub", "Stripe", "Supabase", "Notion", "Linear", "Figma", "Jira"
+    /// Lista revista em 29/09/2026 a partir de 318 ditados reais.
+    ///
+    /// A lista anterior era de jargão de programação: de 38 termos, só 10 tinham sido
+    /// usados de verdade. Os 28 restantes não eram neutros — cada um ocupa espaço no
+    /// limite do prompt e empurra para fora o que ajudaria. Aqui ficam os termos
+    /// efetivamente usados mais os nomes próprios que aparecem no histórico, que é a
+    /// classe de palavra que o reconhecimento mais erra ("Ícaro" saía também como
+    /// "Icaro", em ditados diferentes).
+    public static let termosPadrao = [
+        // Técnicos. Ficam TODOS, inclusive os de uso raro: cheguei a remover os
+        // pouco usados achando que ocupavam espaço útil, e a suíte de regressão
+        // mostrou "webhook do Stripe" voltando a sair como "e-book do strip".
+        // O prompt usa ~470 dos 690 caracteres — não há disputa por espaço.
+        // Termo que cabe, fica.
+        "deploy", "build", "backup", "upload", "download", "API", "dashboard",
+        "template", "login", "webhook", "endpoint", "timeout", "token", "script",
+        "GitHub", "Figma", "Slack", "Stripe", "Supabase", "app", "link",
+        // Projetos e empresas
+        "CRM Studio", "Fazenda Lagoa", "Aurum", "Mercado Livre", "Telegram",
+        // Pessoas
+        "Ícaro", "Gustavo", "Mariana", "Geraldo", "Leila", "Leninha", "Cid",
+        // Do dia a dia do trabalho
+        "planilha", "motorista", "pagamento", "documento", "relatório", "contrato"
     ]
 
     /// O Whisper aceita no máximo 224 tokens de prompt (~3,2 caracteres por token
@@ -30,7 +46,7 @@ enum Vocabulario {
     private static let chave = "vocabularioDoUsuario"
 
     /// Termos do usuário, um por linha na janela de edição.
-    static var termosDoUsuario: [String] {
+    public static var termosDoUsuario: [String] {
         get {
             let bruto = UserDefaults.standard.string(forKey: chave) ?? ""
             return separar(bruto)
@@ -39,13 +55,13 @@ enum Vocabulario {
     }
 
     /// Texto cru como o usuário digitou (pra reabrir a janela de edição sem perder o formato).
-    static var textoDoUsuario: String {
+    public static var textoDoUsuario: String {
         get { UserDefaults.standard.string(forKey: chave) ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: chave) }
     }
 
     /// Aceita um termo por linha ou separados por vírgula/ponto-e-vírgula.
-    static func separar(_ bruto: String) -> [String] {
+    public static func separar(_ bruto: String) -> [String] {
         bruto
             .components(separatedBy: CharacterSet(charactersIn: "\n,;"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -57,13 +73,13 @@ enum Vocabulario {
     /// Os termos do usuário vão POR ÚLTIMO de propósito: quando a lista não cabe,
     /// o corte acontece no começo, então a posição final é a mais protegida — e
     /// também a de mais peso pro modelo.
-    static func prompt() -> String {
+    public static func prompt() -> String {
         prompt(comTermosDoUsuario: termosDoUsuario)
     }
 
     /// Versão pura — a janela de edição usa isto pra prever o resultado do que está
     /// sendo digitado sem gravar nada nas preferências.
-    static func prompt(comTermosDoUsuario doUsuario: [String]) -> String {
+    public static func prompt(comTermosDoUsuario doUsuario: [String]) -> String {
         var termos = termosPadrao + doUsuario
         // Sem duplicatas, preservando a ordem (a última ocorrência é a que vale).
         var vistos = Set<String>()

@@ -9,3 +9,12 @@ Vendor/
 
 # macOS
 .DS_Store
+
+# Chaves — nunca versionar
+.env.local
+.env
+
+# Gerados pelo app ao rodar
+diagnostico.log
+diario.tsv
+ultimo-ditado.wav

@@ -1,3 +1,4 @@
+import NucleoVoz
 @preconcurrency import AVFoundation
 
 /// Liga o fluxo de ditado ao motor embutido: junta o áudio gravado, converte para o
@@ -13,6 +14,16 @@ final class WhisperTranscriptionEngine: TranscriptionEngine {
 
         let amostras = try AudioParaWhisper.amostras16kMono(de: buffers, formato: inputFormat)
         guard amostras.count > 1600 else { throw TranscriptionError.vazio }   // < 0,1s não é fala
+
+        // Guarda o áudio do último ditado quando o histórico está ligado.
+        //
+        // Existe para diagnóstico: sem o áudio real não há como saber por que um
+        // ditado saiu incompleto — com voz sintética o motor transcreve tudo, então
+        // a diferença está na fala de verdade. Sobrescreve sempre o mesmo arquivo,
+        // então não acumula; sai junto se o histórico for desligado.
+        if DiarioDeDitados.ativo {
+            GuardaDoUltimoDitado.salvar(amostras)
+        }
 
         let prompt = Vocabulario.prompt()
         return try await withCheckedThrowingContinuation { continuacao in
@@ -93,5 +104,43 @@ enum AudioParaWhisper {
             throw TranscriptionError.conversaoFalhou
         }
         return Array(UnsafeBufferPointer(start: dados[0], count: Int(saida.frameLength)))
+    }
+}
+
+// MARK: - Transcrição de arquivo (Modo Reunião)
+
+extension WhisperMotor {
+    /// Transcreve um arquivo de áudio inteiro.
+    ///
+    /// O ditado entrega buffers da memória; a reunião grava em disco e transcreve
+    /// depois, então este caminho lê o arquivo e converte para o formato do motor.
+    func transcreverArquivo(_ url: URL) async throws -> String {
+        let amostras = try AudioParaWhisper.amostras16kMono(deArquivo: url)
+        guard amostras.count > 1600 else { throw TranscriptionError.vazio }
+        let prompt = Vocabulario.prompt()
+        return try await withCheckedThrowingContinuation { continuacao in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    continuacao.resume(returning: try self.transcrever(amostras: amostras, prompt: prompt))
+                } catch {
+                    continuacao.resume(throwing: error)
+                }
+            }
+        }
+    }
+}
+
+extension AudioParaWhisper {
+    /// Lê um arquivo de áudio e devolve amostras em 16 kHz mono.
+    static func amostras16kMono(deArquivo url: URL) throws -> [Float] {
+        let arquivo = try AVAudioFile(forReading: url)
+        let formato = arquivo.processingFormat
+        guard arquivo.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: formato,
+                                            frameCapacity: AVAudioFrameCount(arquivo.length)) else {
+            throw TranscriptionError.vazio
+        }
+        try arquivo.read(into: buffer)
+        return try amostras16kMono(de: [buffer], formato: formato)
     }
 }

@@ -1,0 +1,8 @@
+# Erros que o modelo comete hoje e que já investigamos.
+# Formato: arquivo.wav<TAB>termo
+#
+# Existem para o portão não viver vermelho por limitação conhecida — portão sempre
+# vermelho é portão que ninguém olha. Erro NOVO continua reprovando, e se um destes
+# for corrigido o teste avisa para tirar daqui.
+tecnico16.wav	webhook
+nomes.wav	Mariana

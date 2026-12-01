@@ -17,16 +17,45 @@ enum TextInjector {
         let backup = salvarPasteboard(pasteboard)
 
         // 2. Coloca o texto ditado.
+        let antes = pasteboard.changeCount
         pasteboard.clearContents()
         pasteboard.setString(normalizado, forType: .string)
 
-        // 3. Simula Cmd+V.
+        // 3. ESPERA a escrita propagar antes de colar.
+        //
+        // O pasteboard é compartilhado entre processos e a escrita não é instantânea
+        // do ponto de vista de quem lê. Disparando o Cmd+V imediatamente, o app de
+        // destino podia ler o conteúdo ANTERIOR ou um estado pela metade — o texto
+        // saía truncado, embaralhado ou repetindo o ditado anterior.
+        //
+        // `changeCount` só incrementa quando a alteração está efetivamente publicada,
+        // então esperar por ele é a confirmação correta — melhor que um delay fixo,
+        // que ou é curto demais numa máquina ocupada ou lento demais no resto do tempo.
+        aguardarPublicacao(pasteboard, apos: antes)
+
+        // 4. Simula Cmd+V.
         colarViaCmdV()
 
-        // 4. Restaura o clipboard anterior após um pequeno delay (deixa o Cmd+V consumir).
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        // 5. Só devolve o clipboard original depois que o destino teve tempo de ler.
+        //    Antes eram 0,25s fixos, o que em app pesado (navegador, Electron) podia
+        //    restaurar o conteúdo antigo no meio da colagem.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             restaurarPasteboard(pasteboard, itens: backup)
         }
+    }
+
+    /// Espera o pasteboard confirmar a publicação do novo conteúdo.
+    ///
+    /// Bloqueia por no máximo 200 ms — se passar disso, algo está muito errado e é
+    /// melhor tentar colar mesmo assim do que travar o app.
+    private static func aguardarPublicacao(_ pb: NSPasteboard, apos anterior: Int) {
+        let limite = Date().addingTimeInterval(0.2)
+        while pb.changeCount == anterior && Date() < limite {
+            usleep(2_000)   // 2 ms
+        }
+        // Folga curta: o incremento do contador chega antes de o conteúdo estar
+        // legível por outros processos em alguns casos.
+        usleep(15_000)
     }
 
     private static func colarViaCmdV() {

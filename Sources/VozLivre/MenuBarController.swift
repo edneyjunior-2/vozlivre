@@ -1,3 +1,4 @@
+import NucleoVoz
 import AppKit
 
 /// Estados visuais do app, refletidos no ícone da barra de menu (AC2).
@@ -28,6 +29,12 @@ enum AppState {
 final class MenuBarController: NSObject {
     private let statusItem: NSStatusItem
     private let dictation = DictationController()
+    private let estado = EstadoDoApp()
+    private let reuniao = RecordingController()
+    private var timerDaReuniao: Timer?
+    private let aoVivo = TranscricaoAoVivo()
+    private let assistente = AssistenteDaReuniao()
+    private lazy var painel = PainelController(estado: estado)
 
     private var atalhoAtual: Atalho = AtalhosPreset.padrao
     private var ultimaMensagem = "Pronto"
@@ -48,6 +55,7 @@ final class MenuBarController: NSObject {
         super.init()
 
         carregarPreferencias()
+        configurarPainel()
         atualizarIcone()
         configurarInicioAutomatico()
         montarMenu()
@@ -202,98 +210,312 @@ final class MenuBarController: NSObject {
 
     // MARK: Menu
 
+    /// Atualiza o que o painel mostra. Mantém o nome antigo porque é chamado de
+    /// muitos pontos do fluxo; o que mudou foi o destino — antes montava um NSMenu,
+    /// agora alimenta a interface em SwiftUI.
     private func montarMenu() {
-        let menu = NSMenu()
+        estado.estadoAtual = state
+        estado.mensagem = ultimaMensagem
+        estado.nomeDoAtalho = atalhoAtual.nome
+        estado.atalhoEhDuploToque = atalhoAtual.forcaToggle
+        estado.presets = AtalhosPreset.todos.map(\.nome)
+        estado.atualizarContagens()
+    }
 
-        menu.addItem(NSMenuItem(title: "VozLivre — \(state.descricao)", action: nil, keyEquivalent: ""))
-        let msgItem = NSMenuItem(title: ultimaMensagem, action: nil, keyEquivalent: "")
-        msgItem.isEnabled = false
-        menu.addItem(msgItem)
-        menu.addItem(.separator())
-
-        // Modo de ativação — irrelevante quando o gatilho são dois toques.
-        if atalhoAtual.forcaToggle {
-            let item = NSMenuItem(title: "Modo: mãos livres (2 toques ligam, 2 toques escrevem)",
-                                  action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            menu.addItem(item)
-        } else {
-            let modoMenu = NSMenu()
-            for m in [ModoAtivacao.pushToTalk, .toggle] {
-                let item = NSMenuItem(title: m.descricao, action: #selector(selecionarModo(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = m.rawValue
-                item.state = (dictation.modo == m) ? .on : .off
-                modoMenu.addItem(item)
+    /// Liga os botões do painel às ações que já existiam no menu.
+    private func configurarPainel() {
+        statusItem.menu = nil
+        if let botao = statusItem.button {
+            botao.target = self
+            botao.action = #selector(cliqueNoIcone)
+        }
+        estado.aoGravarNovoAtalho = { [weak self] in
+            self?.painel.fechar()
+            self?.gravarNovoAtalho()
+        }
+        estado.aoSelecionarPreset = { [weak self] nome in
+            guard let preset = AtalhosPreset.todos.first(where: { $0.nome == nome }) else { return }
+            self?.aplicarAtalho(preset)
+        }
+        estado.aoEditarVocabulario = { [weak self] in
+            self?.painel.fechar()
+            self?.editarVocabulario()
+        }
+        // --- Reunião ao vivo (caminho paralelo: nunca interfere na gravação) ---
+        reuniao.onBuffersAoVivo = { [weak self] doSistema, doMic in
+            guard let self, self.estado.aoVivoLigado else { return }
+            self.aoVivo.alimentar(outros: doSistema, voce: doMic)
+        }
+        aoVivo.onFala = { [weak self] fala in
+            guard let self else { return }
+            let quadro = JanelaAoVivo.shared.estado
+            quadro.acrescentar(fala)
+            if quadro.assistenteLigado {
+                self.assistente.considerar(fala, contexto: quadro.falas)
             }
-            let modoRoot = NSMenuItem(title: "Modo de ativação", action: nil, keyEquivalent: "")
-            modoRoot.submenu = modoMenu
-            menu.addItem(modoRoot)
+        }
+        JanelaAoVivo.shared.estado.onPausarRetomar = { [weak self] in
+            self?.reuniao.atalhoPressionado()
+        }
+        JanelaAoVivo.shared.estado.onEncerrar = { [weak self] in
+            self?.reuniao.pararEGerarResumo()
+        }
+        assistente.onDicaParcial = { pergunta, parcial in
+            JanelaAoVivo.shared.estado.emAndamento(pergunta: pergunta, texto: parcial)
+        }
+        assistente.onDica = { pergunta, dica in
+            JanelaAoVivo.shared.estado.acrescentar(dica: dica, para: pergunta)
+        }
+        assistente.onSemBase = { pergunta in
+            JanelaAoVivo.shared.estado.acrescentarSemBase(para: pergunta)
+        }
+        assistente.onPensando = { pensando in
+            JanelaAoVivo.shared.estado.pensando = pensando
+        }
+        assistente.onErro = { [weak self] msg in
+            self?.estado.mensagemDaReuniao = "Assistente: \(msg.prefix(60))"
         }
 
-        // Atalho
-        let atalhoMenu = NSMenu()
-        for preset in AtalhosPreset.todos {
-            let item = NSMenuItem(title: preset.nome, action: #selector(selecionarAtalho(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = preset.nome
-            item.state = (atalhoAtual.nome == preset.nome) ? .on : .off
-            atalhoMenu.addItem(item)
+        // --- Modo Reunião ---
+        reuniao.onEstado = { [weak self] novo in
+            guard let self else { return }
+            self.estado.estadoDaReuniao = novo
+            self.acompanharDuracao(novo)
+            self.acompanharAoVivo(novo)
+            self.montarMenu()
         }
-        let atalhoRoot = NSMenuItem(title: "Atalho (\(atalhoAtual.nome))", action: nil, keyEquivalent: "")
-        atalhoRoot.submenu = atalhoMenu
-        menu.addItem(atalhoRoot)
+        reuniao.onMensagem = { [weak self] msg in
+            self?.estado.mensagemDaReuniao = msg
+            self?.montarMenu()
+        }
+        estado.aoIniciarReuniao = { [weak self] in self?.reuniao.iniciar() }
+        estado.aoPausarOuRetomar = { [weak self] in self?.reuniao.atalhoPressionado() }
+        estado.aoEncerrarReuniao = { [weak self] in self?.reuniao.pararEGerarResumo() }
+        estado.aoRegerarResumo = { [weak self] url in
+            guard let self else { return }
+            // O painel FICA ABERTO de propósito: fechá-lo escondia o progresso e,
+            // pior, escondia a mensagem de erro — de fora parecia que o botão não
+            // fazia nada.
+            self.estado.estadoDaReuniao = .gerandoResumo
+            self.estado.mensagemDaReuniao = "Lendo \(url.lastPathComponent)…"
+            Task { @MainActor in
+                do {
+                    let saida = try await RecordingController.gerarResumoDeArquivo(
+                        url, modo: self.reuniao.modoResumo) { aviso in
+                            Task { @MainActor in self.estado.mensagemDaReuniao = aviso }
+                        }
+                    self.estado.mensagemDaReuniao = "Resumo pronto: \(saida.lastPathComponent)"
+                    NSWorkspace.shared.open(saida)
+                } catch {
+                    // Falta de chave tem conserto imediato: abre o campo para colar.
+                    // Qualquer outro motivo vai para o alerta com detalhe em disco.
+                    if case SummaryError.semChave = error {
+                        self.estado.mensagemDaReuniao = "Falta a chave da API."
+                        self.pedirChaveDaAPI()
+                    } else {
+                        self.relatarFalhaDoResumo(error, origem: url)
+                    }
+                }
+                self.estado.estadoDaReuniao = .ocioso
+                self.montarMenu()
+            }
+        }
 
-        let gravarItem = NSMenuItem(title: "Gravar novo atalho…", action: #selector(gravarNovoAtalho), keyEquivalent: "")
-        gravarItem.target = self
-        menu.addItem(gravarItem)
+        estado.aoSalvarPerfil = { [weak self] in
+            guard let self else { return }
+            self.painel.fechar()
+            let alerta = NSAlert()
+            alerta.messageText = "Salvar este contexto como perfil"
+            alerta.informativeText = "Fica em Documentos/VozLivre/Perfis como arquivo de texto — "
+                + "dá para editar fora do app e reaproveitar nas próximas reuniões."
+            let campo = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+            campo.placeholderString = "ex.: Fazenda Lagoa"
+            campo.stringValue = self.estado.perfilEmUso
+            alerta.accessoryView = campo
+            alerta.addButton(withTitle: "Salvar")
+            alerta.addButton(withTitle: "Cancelar")
+            NSApp.activate(ignoringOtherApps: true)
+            if alerta.runModal() == .alertFirstButtonReturn {
+                let nome = campo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !nome.isEmpty {
+                    PerfisDeReuniao.salvar(nome: nome, texto: BriefingDaReuniao.texto)
+                    self.estado.perfilEmUso = nome
+                    self.estado.mensagemDaReuniao = "Perfil “\(nome)” salvo."
+                }
+            }
+            self.montarMenu()
+        }
 
-        let vocabItem = NSMenuItem(title: "Meu vocabulário…", action: #selector(editarVocabulario), keyEquivalent: "")
-        vocabItem.target = self
-        menu.addItem(vocabItem)
+        estado.aoDefinirChaveDoJEV = { [weak self] in
+            self?.painel.fechar()
+            self?.pedirChave(titulo: "Chave do Jev (TypeSafe)",
+                             explicacao: "Usada só para decidir, durante a reunião, se uma fala é "
+                                 + "pergunta dirigida a você — antes de gastar uma consulta à IA. "
+                                 + "Sem ela, o app usa o modelo do próprio Mac.",
+                             atual: APIKeyStore.chaveJEV) { valor in
+                APIKeyStore.salvarJEV(valor)
+            }
+        }
 
-        menu.addItem(.separator())
+        estado.aoRecuperarSessao = { [weak self] url in
+            guard let self else { return }
+            self.estado.estadoDaReuniao = .gerandoResumo
+            self.estado.mensagemDaReuniao = "Recuperando \(url.lastPathComponent)…"
+            Task { @MainActor in
+                do {
+                    let saida = try await RecordingController.recuperarSessao(
+                        url, modo: self.reuniao.modoResumo) { aviso in
+                            Task { @MainActor in self.estado.mensagemDaReuniao = aviso }
+                        }
+                    self.estado.mensagemDaReuniao = "Recuperado: \(saida.lastPathComponent)"
+                    NSWorkspace.shared.open(saida)
+                } catch {
+                    self.relatarFalhaDoResumo(error, origem: url)
+                }
+                self.estado.estadoDaReuniao = .ocioso
+                self.montarMenu()
+            }
+        }
+        estado.aoDescartarSessao = { [weak self] url in
+            let alerta = NSAlert()
+            alerta.messageText = "Descartar esta gravação?"
+            alerta.informativeText = "O áudio de \(url.lastPathComponent) some para sempre."
+            alerta.addButton(withTitle: "Descartar")
+            alerta.addButton(withTitle: "Cancelar")
+            alerta.alertStyle = .warning
+            NSApp.activate(ignoringOtherApps: true)
+            if alerta.runModal() == .alertFirstButtonReturn {
+                SessionExporter.descartarSessao(url)
+            }
+            self?.montarMenu()
+        }
 
-        // Permissões
-        let micOK = Permissions.microfoneAutorizado
-        let micItem = NSMenuItem(title: micOK ? "✓ Microfone autorizado" : "⚠️ Autorizar microfone…",
-                                 action: micOK ? nil : #selector(abrirMicrofone), keyEquivalent: "")
-        micItem.target = self
-        menu.addItem(micItem)
+        estado.aoDefinirChaveDaAPI = { [weak self] in
+            self?.painel.fechar()
+            self?.pedirChaveDaAPI()
+        }
 
-        let axOK = Permissions.acessibilidadeAutorizada
-        let axItem = NSMenuItem(title: axOK ? "✓ Acessibilidade autorizada" : "⚠️ Autorizar acessibilidade…",
-                                action: axOK ? nil : #selector(abrirAcessibilidade), keyEquivalent: "")
-        axItem.target = self
-        menu.addItem(axItem)
+        estado.aoMudarLogin = { [weak self] ligado in
+            do {
+                try LoginItem.definir(ligado)
+                self?.ultimaMensagem = ligado ? "Vai abrir junto com o Mac." : "Não abre mais no login."
+            } catch {
+                self?.ultimaMensagem = "\(error)"
+            }
+            self?.montarMenu()
+        }
+    }
 
-        menu.addItem(.separator())
-        let hudToggle = NSMenuItem(title: "Mostrar onda de voz na tela", action: #selector(alternarHUD), keyEquivalent: "")
-        hudToggle.target = self
-        hudToggle.state = HUDPreferencia.ativo ? .on : .off
-        menu.addItem(hudToggle)
+    /// Abre e fecha a janela ao vivo junto com a reunião.
+    private func acompanharAoVivo(_ novo: EstadoDaReuniao) {
+        let quadro = JanelaAoVivo.shared.estado
+        quadro.gravando = (novo == .gravando)
+        quadro.pausado = (novo == .pausado)
 
-        let somToggle = NSMenuItem(title: "Aviso sonoro ao ouvir/parar", action: #selector(alternarSom), keyEquivalent: "")
-        somToggle.target = self
-        somToggle.state = Feedback.ativo ? .on : .off
-        menu.addItem(somToggle)
+        guard estado.aoVivoLigado else { return }
+        switch novo {
+        case .gravando:
+            if !JanelaAoVivo.shared.estaVisivel {
+                quadro.limpar()
+                aoVivo.reiniciar()
+                JanelaAoVivo.shared.mostrar()
+            }
+        case .pausado:
+            break
+        case .gerandoResumo, .ocioso:
+            // Encerrar a reunião fecha a janela, venha o comando do widget ou do
+            // painel. Antes eu só parava de transcrever e deixava a janela aberta.
+            aoVivo.encerrar()
+            JanelaAoVivo.shared.esconder()
+            BriefingDaReuniao.aoEncerrarReuniao()
+        }
+    }
 
-        let diagToggle = NSMenuItem(title: "Diagnóstico de teclas", action: #selector(alternarDiagnostico), keyEquivalent: "")
-        diagToggle.target = self
-        diagToggle.state = diagnosticoLigado ? .on : .off
-        menu.addItem(diagToggle)
+    /// Mantém o cronômetro da reunião correndo enquanto ela está ativa.
+    private func acompanharDuracao(_ novo: EstadoDaReuniao) {
+        timerDaReuniao?.invalidate()
+        timerDaReuniao = nil
+        guard novo == .gravando || novo == .pausado else {
+            estado.duracaoDaReuniao = 0
+            return
+        }
+        let inicio = Date().addingTimeInterval(-estado.duracaoDaReuniao)
+        let t = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                self.estado.duracaoDaReuniao = Date().timeIntervalSince(inicio)
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timerDaReuniao = t
+    }
 
-        menu.addItem(.separator())
-        let loginToggle = NSMenuItem(title: "Abrir junto com o Mac", action: #selector(alternarLogin), keyEquivalent: "")
-        loginToggle.target = self
-        loginToggle.state = LoginItem.ativo ? .on : .off
-        menu.addItem(loginToggle)
+    /// Mostra a falha do resumo onde é impossível não ver, e deixa o detalhe em
+    /// disco para investigar depois.
+    ///
+    /// Uma falha silenciosa aqui é especialmente cruel: a transcrição custou dezenas
+    /// de minutos e o usuário fica sem saber se o botão sequer funcionou.
+    private func relatarFalhaDoResumo(_ erro: Error, origem: URL) {
+        let detalhe = (erro as NSError).localizedDescription
+        estado.mensagemDaReuniao = "Falhou: \(detalhe)"
 
-        menu.addItem(.separator())
-        let sair = NSMenuItem(title: "Sair", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.addItem(sair)
+        let registro = origem.deletingLastPathComponent()
+            .appendingPathComponent(origem.deletingPathExtension().lastPathComponent + "_erro.txt")
+        let conteudo = """
+        Falha ao gerar o resumo
+        Quando: \(Date())
+        Arquivo: \(origem.path)
+        Modo: \(reuniao.modoResumo.descricao)
+        Erro: \(detalhe)
+        Detalhe técnico: \(String(describing: erro))
+        """
+        try? conteudo.write(to: registro, atomically: true, encoding: .utf8)
 
-        statusItem.menu = menu
+        let alerta = NSAlert()
+        alerta.messageText = "Não consegui gerar o resumo"
+        alerta.informativeText = detalhe + "\n\nA transcrição continua salva — dá para tentar de novo."
+        alerta.alertStyle = .warning
+        alerta.addButton(withTitle: "Ver detalhes")
+        alerta.addButton(withTitle: "Fechar")
+        NSApp.activate(ignoringOtherApps: true)
+        if alerta.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting([registro])
+        }
+    }
+
+    /// Pede a chave da API do Gemini, usada só pelo resumo em nuvem.
+    private func pedirChaveDaAPI() {
+        pedirChave(titulo: "Chave da API do Gemini",
+                   explicacao: "Usada apenas para gerar o resumo da reunião no modo Nuvem.",
+                   atual: APIKeyStore.chave) { APIKeyStore.salvar($0) }
+    }
+
+    /// Campo de chave reaproveitado pelas duas (Gemini e Jev) — toda chave fica no
+    /// Chaveiro do macOS, nunca em arquivo.
+    private func pedirChave(titulo: String,
+                            explicacao: String,
+                            atual: String?,
+                            aoSalvar: @escaping (String) -> Void) {
+        let alerta = NSAlert()
+        alerta.messageText = titulo
+        alerta.informativeText = explicacao + "\n\nFica guardada no Chaveiro do seu Mac."
+        let campo = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        campo.placeholderString = "cole a chave aqui"
+        campo.stringValue = atual ?? ""
+        alerta.accessoryView = campo
+        alerta.addButton(withTitle: "Salvar")
+        alerta.addButton(withTitle: "Cancelar")
+        NSApp.activate(ignoringOtherApps: true)
+        if alerta.runModal() == .alertFirstButtonReturn {
+            let valor = campo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            aoSalvar(valor)
+            estado.mensagemDaReuniao = valor.isEmpty ? "Chave removida." : "Chave salva no Chaveiro."
+        }
+        montarMenu()
+    }
+
+    @objc private func cliqueNoIcone() {
+        guard let botao = statusItem.button else { return }
+        painel.alternar(ancoradoEm: botao)
     }
 
     // MARK: Ações
@@ -336,6 +558,33 @@ final class MenuBarController: NSObject {
     @objc private func alternarSom() {
         Feedback.ativo.toggle()
         ultimaMensagem = Feedback.ativo ? "Aviso sonoro ligado." : "Aviso sonoro desligado."
+        montarMenu()
+    }
+
+    @objc private func alternarDiario() {
+        DiarioDeDitados.ativo.toggle()
+        ultimaMensagem = DiarioDeDitados.ativo
+            ? "Histórico ligado — fica em Documentos/VozLivre, só no seu Mac."
+            : "Histórico desligado."
+        montarMenu()
+    }
+
+    @objc private func abrirDiario() {
+        DiarioDeDitados.revelarNoFinder()
+    }
+
+    @objc private func apagarDiario() {
+        let alerta = NSAlert()
+        alerta.messageText = "Apagar o histórico de ditados?"
+        alerta.informativeText = "Some com \(DiarioDeDitados.quantidadeDeLinhas) registros. Não dá pra desfazer."
+        alerta.addButton(withTitle: "Apagar")
+        alerta.addButton(withTitle: "Cancelar")
+        alerta.alertStyle = .warning
+        NSApp.activate(ignoringOtherApps: true)
+        if alerta.runModal() == .alertFirstButtonReturn {
+            DiarioDeDitados.apagar()
+            ultimaMensagem = "Histórico apagado."
+        }
         montarMenu()
     }
 

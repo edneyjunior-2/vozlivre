@@ -1,0 +1,11 @@
+arquivo	esperado	termos
+tecnico16.wav	Faz o deploy do build e manda no Slack, o webhook do Stripe deu timeout.	deploy|build|Slack|webhook|Stripe|timeout
+tecnico24.wav	Abre um pull request na branch de teste e pede code review.	
+tecnico48.wav	O endpoint do Supabase retornou erro, precisa fazer rollback do commit.	
+longa.wav	Precisamos revisar o contrato com o motorista da fazenda antes de sexta, porque o pagamento das contas está previsto para o dia vinte e o sistema ainda não gerou o relatório.	motorista|fazenda|pagamento
+curta.wav	Confirma o prazo pra mim.	prazo
+numeros.wav	O custo ficou em R$ 4.200 no mês de agosto.	4.200|agosto
+silencio.wav	(vazio)	
+nomes.wav	Falei com o Gustavo e a Mariana sobre a Fazenda Lagoa ontem.	Gustavo|Mariana|Fazenda Lagoa
+trabalho.wav	Preciso mandar a planilha de pagamento do motorista pro Geraldo.	planilha|pagamento|motorista|Geraldo
+misto.wav	O Ícaro vai subir o backup do dashboard no GitHub hoje.	Ícaro|backup|dashboard|GitHub

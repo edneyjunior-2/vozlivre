@@ -30,7 +30,7 @@ final class AudioFileWriter {
                                           commonFormat: buffer.format.commonFormat,
                                           interleaved: buffer.format.isInterleaved)
             } catch {
-                self.erro = error
+                registrarFalha(error)
                 return
             }
         }
@@ -39,9 +39,31 @@ final class AudioFileWriter {
             try arquivo?.write(from: buffer)
             temConteudo = true
         } catch {
-            self.erro = error
+            registrarFalha(error)
         }
     }
+
+    /// Avisa na PRIMEIRA falha de escrita, não no fim.
+    ///
+    /// Antes o erro era só guardado e consultado ao encerrar. Numa reunião de uma
+    /// hora com o disco cheio, isso significava gravar o tempo todo sem gravar nada
+    /// e descobrir no final, com o áudio perdido. Agora quem está gravando fica
+    /// sabendo enquanto ainda dá para resolver.
+    private func registrarFalha(_ error: Error) {
+        guard erro == nil else { return }   // só o primeiro; o resto seria enxurrada
+        erro = error
+        let descricao = error.localizedDescription
+        // Copiados antes da tarefa: valores e closures Sendable atravessam com
+        // segurança, `self` não.
+        let aviso = onFalha
+        Task { @MainActor in
+            Diagnostico.registrar("gravação: FALHA AO ESCREVER — \(descricao)")
+            aviso?(descricao)
+        }
+    }
+
+    /// Chamado uma vez, assim que a escrita falha.
+    var onFalha: (@Sendable (String) -> Void)?
 
     /// Fecha o arquivo, garantindo que o cabeçalho .wav fique correto ANTES de outro
     /// processo (o whisper-cli) tentar ler — sem isso, o arquivo fica com duração 0.

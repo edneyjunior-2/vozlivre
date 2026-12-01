@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import ApplicationServices
+import CoreGraphics
 
 /// Verificação e solicitação das permissões necessárias (AC8).
 enum Permissions {
@@ -19,6 +20,27 @@ enum Permissions {
             return await AVCaptureDevice.requestAccess(for: .audio)
         default:
             return false
+        }
+    }
+
+    // MARK: Gravação de tela
+    //
+    // Necessária só para o Modo Reunião: é o que permite ao ScreenCaptureKit capturar
+    // o áudio que sai do Mac (a voz das outras pessoas na chamada). O ditado não usa.
+
+    static var gravacaoTelaAutorizada: Bool {
+        CGPreflightScreenCaptureAccess()
+    }
+
+    /// Dispara o pedido do sistema na primeira vez; depois disso, só reflete o status.
+    @discardableResult
+    static func pedirGravacaoTela() -> Bool {
+        CGRequestScreenCaptureAccess()
+    }
+
+    static func abrirAjustesGravacaoTela() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
         }
     }
 
