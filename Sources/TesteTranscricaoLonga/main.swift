@@ -223,9 +223,10 @@ let regras: [(String, Bool)] = [
     ("'Sim.' repetido 1 s depois sai",
      FiltroDeFantasma.removerRepeticoes([TrechoTranscrito(inicio: 190, fim: 191, texto: "Sim."),
                                          TrechoTranscrito(inicio: 192, fim: 193, texto: "Sim.")]).count == 1),
-    ("monólogo de 50 s vira blocos de até 28 s",
-     TranscricaoLonga.agrupar([(inicio: 10, fim: 60.8)]).allSatisfy { $0.fim - $0.inicio <= 28.001 }
-       && TranscricaoLonga.agrupar([(inicio: 10, fim: 60.8)]).count == 2),
+    ("monólogo de 50 s fica num bloco só (sem cortar palavra)",
+     TranscricaoLonga.agrupar([(inicio: 10, fim: 60.8)]).count == 1),
+    ("trechos vizinhos não passam de 28 s juntos",
+     TranscricaoLonga.agrupar([(inicio: 0, fim: 20), (inicio: 21, fim: 35)]).count == 2),
 ]
 for (nome, ok) in regras where !ok { falhas.append("regra: \(nome)") }
 

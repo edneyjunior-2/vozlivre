@@ -270,7 +270,9 @@ final class RecordingController {
             // Se a transcrição FALHAR (não confundir com silêncio), o áudio fica na
             // pasta da sessão para o "Recuperar" do painel. Apagar aqui era perder a
             // reunião inteira por causa de um erro do motor.
-            var manterAudio = false
+            // Começa guardando: só libera depois que a transcrição completa estiver
+            // gravada em disco.
+            var manterAudio = true
             defer { if let pasta, !manterAudio { try? FileManager.default.removeItem(at: pasta) } }
 
             do {
@@ -279,13 +281,14 @@ final class RecordingController {
                 // (~1,4 GB por hora de reunião), e o motor já é serial.
                 let (aula, falhouAula) = await transcreverOuVazio(arquivoAula)
                 let (voz, falhouVoz) = await transcreverOuVazio(arquivoVoce)
-                manterAudio = falhouAula || falhouVoz
-                if manterAudio {
+                let falhou = falhouAula || falhouVoz
+                if falhou {
                     onMensagem?("⚠️ A transcrição falhou em parte. O áudio foi guardado — use “Recuperar” no painel.")
                 }
 
                 let sessao = SessaoExportada(inicio: inicio, transcricaoAula: aula, transcricaoVoce: voz)
-                let caminhoTranscricao = try SessionExporter.salvarTranscricao(sessao)
+                let caminhoTranscricao = try SessionExporter.salvarTranscricao(sessao, parcial: falhou)
+                manterAudio = falhou
                 // Com o texto salvo, o áudio bruto não serve mais — e ele custa cerca
                 // de 1,4 GB por hora de reunião. Some aqui, não no fim de tudo: se o
                 // resumo falhar depois, a transcrição (que é o caro) já está a salvo.
@@ -365,8 +368,14 @@ final class RecordingController {
         }
 
         aviso("Transcrevendo a gravação recuperada… isso leva alguns minutos.")
-        let a = temAula ? ((try? await WhisperMotor.shared.transcreverArquivo(aula)) ?? "") : ""
-        let v = temVoce ? ((try? await WhisperMotor.shared.transcreverArquivo(voce)) ?? "") : ""
+        // Silêncio vira texto vazio; ERRO interrompe a recuperação sem apagar o áudio.
+        func transcrever(_ url: URL) async throws -> String {
+            do { return try await WhisperMotor.shared.transcreverArquivo(url) }
+            catch WhisperMotor.MotorError.vazio { return "" }
+            catch TranscriptionError.vazio { return "" }
+        }
+        let a = temAula ? try await transcrever(aula) : ""
+        let v = temVoce ? try await transcrever(voce) : ""
         guard !a.isEmpty || !v.isEmpty else {
             throw NSError(domain: "VozLivre", code: 4, userInfo: [NSLocalizedDescriptionKey:
                 "A gravação não tinha fala reconhecível."])

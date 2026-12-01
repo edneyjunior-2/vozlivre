@@ -22,7 +22,7 @@ enum SessionExporter {
     }
 
     @discardableResult
-    static func salvarTranscricao(_ sessao: SessaoExportada) throws -> URL {
+    static func salvarTranscricao(_ sessao: SessaoExportada, parcial: Bool = false) throws -> URL {
         let texto = """
         # Transcrição da reunião — \(nomeBase(sessao.inicio))
 
@@ -34,7 +34,10 @@ enum SessionExporter {
 
         \(sessao.transcricaoVoce.isEmpty ? "(nada capturado)" : sessao.transcricaoVoce)
         """
-        let url = pasta.appendingPathComponent("\(nomeBase(sessao.inicio))_transcricao.md")
+        // Parcial (um canal falhou e o áudio foi guardado) leva outro nome: com
+        // "_transcricao.md" a sessão sumiria do cartão "Recuperar" do painel.
+        let sufixo = parcial ? "_transcricao-parcial.md" : "_transcricao.md"
+        let url = pasta.appendingPathComponent("\(nomeBase(sessao.inicio))\(sufixo)")
         try texto.write(to: url, atomically: true, encoding: .utf8)
         return url
     }

@@ -95,8 +95,10 @@ final class GravadorDeTela: NSObject, @unchecked Sendable {
             Task {
                 try? await s.stopCapture()
                 // Rede de segurança se o aviso de fim não vier: libera só ESTA espera.
+                // `out` fica retido aqui de propósito: sem isso o endereço (a chave)
+                // poderia ser reaproveitado por outra gravação e liberada cedo.
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
-                self.liberar(chave)
+                withExtendedLifetime(out) { self.liberar(chave) }
             }
         }
     }
@@ -121,7 +123,13 @@ extension GravadorDeTela: SCRecordingOutputDelegate {
 extension GravadorDeTela: SCStreamDelegate {
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         onErro?(error.localizedDescription)
-        // A espera desta gravação (se houver) é liberada pelo aviso do
-        // SCRecordingOutput ou pelo limite de 10 s.
+        // Stream que caiu sozinho sai do estado: a próxima parada não fica 10 s
+        // esperando um fim que não vem.
+        lock.withLock {
+            if self.stream === stream {
+                self.stream = nil
+                self.saida = nil
+            }
+        }
     }
 }

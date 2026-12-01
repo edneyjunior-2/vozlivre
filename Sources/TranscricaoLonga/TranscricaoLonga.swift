@@ -86,19 +86,11 @@ public enum TranscricaoLonga {
                                duracaoMaxima: Double = 28,
                                pausaMaxima: Double = 2.0) -> [(inicio: Double, fim: Double)] {
         var blocos: [(inicio: Double, fim: Double)] = []
-        // O VAD do whisper.cpp junta de novo trechos com < 200 ms entre eles, então
-        // um monólogo pode chegar aqui com 50 s mesmo com `max_speech_duration_s`.
-        // Fatia em partes iguais de até `duracaoMaxima`.
-        var fatias: [(inicio: Double, fim: Double)] = []
+        // Trecho único acima do máximo (o VAD re-junta monólogos com < 200 ms de
+        // pausa) fica inteiro: o `whisper_full` percorre a janela interna com texto e
+        // horário certos. Fatiar em partes iguais cortava palavra no meio (medido na
+        // revisão de 01/12/2026: "e ainda tem a" virou ". Até a").
         for f in falas {
-            let dur = f.fim - f.inicio
-            let n = max(1, Int((dur / duracaoMaxima).rounded(.up)))
-            let passo = dur / Double(n)
-            for k in 0..<n {
-                fatias.append((f.inicio + Double(k) * passo, k == n - 1 ? f.fim : f.inicio + Double(k + 1) * passo))
-            }
-        }
-        for f in fatias {
             if var ultimo = blocos.last,
                f.inicio - ultimo.fim <= pausaMaxima,
                f.fim - ultimo.inicio <= duracaoMaxima {
