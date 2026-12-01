@@ -265,6 +265,17 @@ private struct AbaReuniao: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
 
+            Toggle(isOn: $estado.gravarTela) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Gravar também a tela (vídeo)").font(.system(size: 11))
+                    Text("Tela + som do Mac + microfone, salvo ao lado da ata.")
+                        .font(.system(size: 9)).foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .disabled(estado.reuniaoAtiva || estado.estadoDaReuniao == .gerandoResumo)
+
             HStack(spacing: 8) {
                 if estado.reuniaoAtiva {
                     Button {

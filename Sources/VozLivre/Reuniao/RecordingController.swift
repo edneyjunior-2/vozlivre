@@ -46,6 +46,10 @@ enum EstadoDaReuniao {
 final class RecordingController {
     private let mic = MicCapture()
     private let sistema = SystemAudioCapture()
+    /// Vídeo da tela, só quando a opção está ligada (padrão: desligada).
+    private let tela = GravadorDeTela()
+    private var gravandoTela = false
+    private var partesDoVideo = 0
 
     private var escritorAula: AudioFileWriter?
     private var escritorVoce: AudioFileWriter?
@@ -76,9 +80,18 @@ final class RecordingController {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "modoResumo") }
     }
 
+    /// Opção do painel "Gravar também a tela (vídeo)". Lida ao começar cada reunião.
+    static var gravarTelaLigado: Bool {
+        get { UserDefaults.standard.bool(forKey: "gravarTelaNaReuniao") }
+        set { UserDefaults.standard.set(newValue, forKey: "gravarTelaNaReuniao") }
+    }
+
     init() {
         sistema.onErro = { [weak self] msg in
             Task { @MainActor in self?.onMensagem?("Áudio do sistema interrompido: \(msg)") }
+        }
+        tela.onErro = { [weak self] msg in
+            Task { @MainActor in self?.onMensagem?("⚠️ O vídeo da tela parou (o áudio segue gravando): \(msg)") }
         }
     }
 
@@ -119,7 +132,8 @@ final class RecordingController {
             do {
                 // Pasta previsível dentro de Documentos, não a temporária do sistema:
                 // é o que permite recuperar a reunião se o app fechar no meio.
-                let pasta = SessionExporter.pastaDaSessao(inicio: Date())
+                let agora = Date()
+                let pasta = SessionExporter.pastaDaSessao(inicio: agora)
                 pastaSessao = pasta
                 escritorAula = AudioFileWriter(url: pasta.appendingPathComponent("aula.wav"))
                 escritorVoce = AudioFileWriter(url: pasta.appendingPathComponent("voce.wav"))
@@ -139,12 +153,19 @@ final class RecordingController {
                 try mic.iniciar()
                 try await sistema.iniciar()
 
-                inicioSessao = Date()
+                inicioSessao = agora
                 acumuladoPausado = 0
                 inicioPausaAtual = nil
                 state = .gravando
-                onMensagem?("Gravando a aula…")
+                onMensagem?("Gravando a reunião…")
                 iniciarLoopDeAlimentacao()
+
+                // O vídeo vem por último e nunca derruba a gravação: o áudio é o que
+                // gera a ata, o vídeo é extra.
+                gravandoTela = Self.gravarTelaLigado
+                partesDoVideo = 0
+                tela.recomecar()
+                if gravandoTela { await iniciarParteDoVideo() }
             } catch {
                 mic.parar()
                 await sistema.parar()
@@ -161,6 +182,8 @@ final class RecordingController {
         inicioPausaAtual = Date()
         state = .pausado
         onMensagem?("Pausado — clique em Retomar para continuar.")
+        // Pausa vale para o vídeo também: o que acontece na pausa não fica gravado.
+        if gravandoTela { Task { await tela.parar() } }
     }
 
     func retomar() {
@@ -170,7 +193,18 @@ final class RecordingController {
         if let p = inicioPausaAtual { acumuladoPausado += Date().timeIntervalSince(p) }
         inicioPausaAtual = nil
         state = .gravando
-        onMensagem?("Gravando a aula…")
+        onMensagem?("Gravando a reunião…")
+        if gravandoTela { Task { await iniciarParteDoVideo() } }
+    }
+
+    private func iniciarParteDoVideo() async {
+        guard let inicio = inicioSessao else { return }
+        partesDoVideo += 1
+        do {
+            try await tela.iniciar(destino: SessionExporter.urlDoVideo(inicio: inicio, parte: partesDoVideo))
+        } catch {
+            onMensagem?("⚠️ Vídeo da tela não começou (o áudio está gravando): \(error.localizedDescription)")
+        }
     }
 
     func pararEGerarResumo() {
@@ -186,6 +220,15 @@ final class RecordingController {
             mic.parar()
             await sistema.parar()
             alimentarPendentes()
+            if gravandoTela {
+                await tela.parar()
+                let videos = tela.arquivos.filter { FileManager.default.fileExists(atPath: $0.path) }
+                if let primeiro = videos.first {
+                    onMensagem?(videos.count == 1
+                        ? "Vídeo salvo: \(primeiro.lastPathComponent)"
+                        : "Vídeo salvo em \(videos.count) partes: \(primeiro.lastPathComponent)…")
+                }
+            }
 
             escritorAula?.fechar()
             escritorVoce?.fechar()

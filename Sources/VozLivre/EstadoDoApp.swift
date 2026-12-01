@@ -142,6 +142,12 @@ final class EstadoDoApp: ObservableObject {
         didSet { UserDefaults.standard.set(aoVivoLigado, forKey: "aoVivoLigado") }
     }
 
+    /// Gravar também um vídeo da tela durante a reunião. Desligado por padrão:
+    /// só grava a tela quando o usuário pede.
+    @Published var gravarTela: Bool = RecordingController.gravarTelaLigado {
+        didSet { RecordingController.gravarTelaLigado = gravarTela }
+    }
+
     func alternarJanelaAoVivo() { JanelaAoVivo.shared.alternar() }
 
     // Ações, preenchidas por quem monta o app

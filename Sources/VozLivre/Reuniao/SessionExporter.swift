@@ -39,6 +39,13 @@ enum SessionExporter {
         return url
     }
 
+    /// Onde fica o vídeo da tela (opcional). Uma parte por trecho entre pausas:
+    /// "_tela.mp4", depois "_tela-2.mp4", "_tela-3.mp4"…
+    static func urlDoVideo(inicio: Date, parte: Int) -> URL {
+        let sufixo = parte <= 1 ? "" : "-\(parte)"
+        return pasta.appendingPathComponent("\(nomeBase(inicio))_tela\(sufixo).mp4")
+    }
+
     @discardableResult
     static func salvarResumoPDF(_ dadosPDF: Data, inicio: Date) throws -> URL {
         let url = pasta.appendingPathComponent("\(nomeBase(inicio))_resumo.pdf")
