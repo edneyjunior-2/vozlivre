@@ -21,9 +21,17 @@ let package = Package(
             path: "Sources/CWhisper",
             publicHeadersPath: "include"
         ),
+        // Transcrição de gravações longas (Modo Reunião): VAD próprio, blocos de até
+        // ~28 s e filtro de frases-fantasma. Biblioteca para o app e o teste usarem
+        // exatamente o mesmo código.
+        .target(
+            name: "TranscricaoLonga",
+            dependencies: ["CWhisper"],
+            path: "Sources/TranscricaoLonga"
+        ),
         .executableTarget(
             name: "VozLivre",
-            dependencies: ["CWhisper", "NucleoVoz"],
+            dependencies: ["CWhisper", "NucleoVoz", "TranscricaoLonga"],
             path: "Sources/VozLivre",
             linkerSettings: [
                 // Embute o Info.plist no binário (LSUIElement + NSMicrophoneUsageDescription).
@@ -59,6 +67,22 @@ let package = Package(
             name: "TesteRegressao",
             dependencies: ["CWhisper", "NucleoVoz"],
             path: "Sources/TesteRegressao",
+            linkerSettings: [
+                .unsafeFlags([
+                    "-LVendor/whisper-lib/lib",
+                    "-lwhisper", "-lggml", "-lggml-base", "-lggml-cpu",
+                    "-lggml-blas", "-lggml-metal", "-lc++"
+                ]),
+                .linkedFramework("Accelerate"),
+                .linkedFramework("Metal"),
+                .linkedFramework("MetalKit"),
+                .linkedFramework("CoreFoundation")
+            ]
+        ),
+        .executableTarget(
+            name: "TesteTranscricaoLonga",
+            dependencies: ["CWhisper", "NucleoVoz", "TranscricaoLonga"],
+            path: "Sources/TesteTranscricaoLonga",
             linkerSettings: [
                 .unsafeFlags([
                     "-LVendor/whisper-lib/lib",

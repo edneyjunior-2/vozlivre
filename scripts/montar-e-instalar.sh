@@ -83,6 +83,18 @@ if [ -z "$PULAR_TESTES" ]; then
 fi
 
 if [ -z "$PULAR_TESTES" ] && [ -f "$PROJ/Testes/casos/casos.tsv" ]; then
+  echo "==> Conferindo a transcrição longa do Modo Reunião…"
+  swift build -c release --product TesteTranscricaoLonga > /dev/null 2>&1
+  # pipefail: sem ele o código de saída seria o do `tail`, e o portão nunca fecharia.
+  if ! ( set -o pipefail; "$PROJ/.build/release/TesteTranscricaoLonga" \
+      "$PROJ/Vendor/whisper/ggml-large-v3-q5_0.bin" \
+      "$PROJ/Vendor/whisper/ggml-silero-v5.1.2.bin" \
+      "$PROJ/Testes/casos" 2>/dev/null | tail -12 ); then
+    echo "❌ A transcrição longa piorou (frase sumiu, horário errado ou ruído virou texto). Instalação abortada."
+    echo "   Se for proposital: PULAR_TESTES=1 ./scripts/montar-e-instalar.sh"
+    exit 1
+  fi
+
   echo "==> Verificando qualidade da transcrição…"
   swift build -c release --product TesteRegressao > /dev/null 2>&1
   if ! "$PROJ/.build/release/TesteRegressao" \

@@ -1,5 +1,6 @@
 import Foundation
 import CWhisper
+import TranscricaoLonga
 
 /// Motor de transcrição rodando DENTRO do app, com o modelo carregado uma vez só.
 ///
@@ -151,6 +152,30 @@ final class WhisperMotor: @unchecked Sendable {
             let limpo = texto.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !limpo.isEmpty else { throw MotorError.vazio }
             return limpo
+        }
+    }
+
+    /// Transcreve uma gravação longa (Modo Reunião) em blocos, com horário em cada fala.
+    ///
+    /// Ver `TranscricaoLonga`: o VAD embutido do whisper.cpp, numa chamada só, perde
+    /// os horários e deixa o ruído virar frase inventada. Sem o modelo do VAD no app,
+    /// cai no caminho antigo para não deixar a reunião sem transcrição.
+    func transcreverLongo(amostras: [Float], prompt: String, idioma: String = "pt") throws -> String {
+        guard let vad = caminhoDoVAD else {
+            Diagnostico.registrar("transcrição longa: sem modelo do VAD, usando chamada única")
+            return try transcrever(amostras: amostras, prompt: prompt, idioma: idioma)
+        }
+        return try fila.sync {
+            let ctx = try contextoPronto()
+            let (trechos, r) = TranscricaoLonga.transcrever(contexto: ctx, amostras: amostras,
+                                                            caminhoVAD: vad, prompt: prompt, idioma: idioma)
+            Diagnostico.registrar("transcrição longa: \(r.trechosDeFala) trechos de fala, \(r.blocos) blocos, "
+                + "\(trechos.count) falas; descartados \(r.descartadosPorSilencio) silêncio, "
+                + "\(r.descartadosPorFantasma) fantasma, \(r.repeticoesRemovidas) repetição")
+            ultimoUso = Date()
+            agendarLiberacaoPorOcio()
+            guard !trechos.isEmpty else { throw MotorError.vazio }
+            return TranscricaoLonga.textoComHorarios(trechos)
         }
     }
 

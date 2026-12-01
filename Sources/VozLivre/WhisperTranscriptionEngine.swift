@@ -114,6 +114,7 @@ extension WhisperMotor {
     ///
     /// O ditado entrega buffers da memória; a reunião grava em disco e transcreve
     /// depois, então este caminho lê o arquivo e converte para o formato do motor.
+    /// Sai uma fala por linha, com "[mm:ss]" do momento na gravação.
     func transcreverArquivo(_ url: URL) async throws -> String {
         let amostras = try AudioParaWhisper.amostras16kMono(deArquivo: url)
         guard amostras.count > 1600 else { throw TranscriptionError.vazio }
@@ -121,7 +122,7 @@ extension WhisperMotor {
         return try await withCheckedThrowingContinuation { continuacao in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    continuacao.resume(returning: try self.transcrever(amostras: amostras, prompt: prompt))
+                    continuacao.resume(returning: try self.transcreverLongo(amostras: amostras, prompt: prompt))
                 } catch {
                     continuacao.resume(throwing: error)
                 }
