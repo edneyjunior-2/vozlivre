@@ -171,7 +171,12 @@ final class WhisperMotor: @unchecked Sendable {
                                                             caminhoVAD: vad, prompt: prompt, idioma: idioma)
             Diagnostico.registrar("transcrição longa: \(r.trechosDeFala) trechos de fala, \(r.blocos) blocos, "
                 + "\(trechos.count) falas; descartados \(r.descartadosPorSilencio) silêncio, "
-                + "\(r.descartadosPorFantasma) fantasma, \(r.repeticoesRemovidas) repetição")
+                + "\(r.descartadosPorFantasma) fantasma, \(r.repeticoesRemovidas) repetição; "
+                + "\(r.blocosComFalha) blocos com falha")
+            // Erro não pode virar "nenhuma fala": a reunião seria salva como vazia e o
+            // áudio, apagado em seguida.
+            if r.vadFalhou { throw MotorError.falhouAoCarregar }
+            if r.blocos > 0 && r.blocosComFalha == r.blocos { throw MotorError.falhouATranscrever(-1) }
             ultimoUso = Date()
             agendarLiberacaoPorOcio()
             guard !trechos.isEmpty else { throw MotorError.vazio }

@@ -50,6 +50,21 @@ final class RecordingController {
     private let tela = GravadorDeTela()
     private var gravandoTela = false
     private var partesDoVideo = 0
+    /// Operações de vídeo em fila: cada uma espera a anterior terminar. Sem isso,
+    /// pausar→retomar rápido sobrepunha um parar e um iniciar, e um vídeo podia
+    /// ficar sem fechar ou gravar durante a pausa (revisão de 01/12/2026).
+    private var filaDoVideo: Task<Void, Never>?
+
+    @discardableResult
+    private func enfileirarVideo(_ op: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let anterior = filaDoVideo
+        let t = Task { @MainActor in
+            await anterior?.value
+            await op()
+        }
+        filaDoVideo = t
+        return t
+    }
 
     private var escritorAula: AudioFileWriter?
     private var escritorVoce: AudioFileWriter?
@@ -165,7 +180,13 @@ final class RecordingController {
                 gravandoTela = Self.gravarTelaLigado
                 partesDoVideo = 0
                 tela.recomecar()
-                if gravandoTela { await iniciarParteDoVideo() }
+                if gravandoTela {
+                    enfileirarVideo { [weak self] in
+                        // Só começa se ainda estiver gravando quando chegar a vez.
+                        guard let self, self.state == .gravando else { return }
+                        await self.iniciarParteDoVideo()
+                    }
+                }
             } catch {
                 mic.parar()
                 await sistema.parar()
@@ -183,7 +204,7 @@ final class RecordingController {
         state = .pausado
         onMensagem?("Pausado — clique em Retomar para continuar.")
         // Pausa vale para o vídeo também: o que acontece na pausa não fica gravado.
-        if gravandoTela { Task { await tela.parar() } }
+        if gravandoTela { enfileirarVideo { [tela] in await tela.parar() } }
     }
 
     func retomar() {
@@ -194,7 +215,12 @@ final class RecordingController {
         inicioPausaAtual = nil
         state = .gravando
         onMensagem?("Gravando a reunião…")
-        if gravandoTela { Task { await iniciarParteDoVideo() } }
+        if gravandoTela {
+            enfileirarVideo { [weak self] in
+                guard let self, self.state == .gravando else { return }
+                await self.iniciarParteDoVideo()
+            }
+        }
     }
 
     private func iniciarParteDoVideo() async {
@@ -221,7 +247,8 @@ final class RecordingController {
             await sistema.parar()
             alimentarPendentes()
             if gravandoTela {
-                await tela.parar()
+                // Espera tudo que estava na fila (um início pendente inclusive) e para.
+                await enfileirarVideo { [tela] in await tela.parar() }.value
                 let videos = tela.arquivos.filter { FileManager.default.fileExists(atPath: $0.path) }
                 if let primeiro = videos.first {
                     onMensagem?(videos.count == 1
@@ -240,20 +267,29 @@ final class RecordingController {
             let pasta = pastaSessao
             escritorAula = nil
             escritorVoce = nil
-            defer { if let pasta { try? FileManager.default.removeItem(at: pasta) } }
+            // Se a transcrição FALHAR (não confundir com silêncio), o áudio fica na
+            // pasta da sessão para o "Recuperar" do painel. Apagar aqui era perder a
+            // reunião inteira por causa de um erro do motor.
+            var manterAudio = false
+            defer { if let pasta, !manterAudio { try? FileManager.default.removeItem(at: pasta) } }
 
             do {
                 onMensagem?("Transcrevendo com Whisper (local)…")
-                async let aulaTask = transcreverOuVazio(arquivoAula)
-                async let vozTask = transcreverOuVazio(arquivoVoce)
-                let (aula, voz) = await (aulaTask, vozTask)
+                // Um canal de cada vez: cada um carrega o WAV inteiro na memória
+                // (~1,4 GB por hora de reunião), e o motor já é serial.
+                let (aula, falhouAula) = await transcreverOuVazio(arquivoAula)
+                let (voz, falhouVoz) = await transcreverOuVazio(arquivoVoce)
+                manterAudio = falhouAula || falhouVoz
+                if manterAudio {
+                    onMensagem?("⚠️ A transcrição falhou em parte. O áudio foi guardado — use “Recuperar” no painel.")
+                }
 
                 let sessao = SessaoExportada(inicio: inicio, transcricaoAula: aula, transcricaoVoce: voz)
                 let caminhoTranscricao = try SessionExporter.salvarTranscricao(sessao)
                 // Com o texto salvo, o áudio bruto não serve mais — e ele custa cerca
                 // de 1,4 GB por hora de reunião. Some aqui, não no fim de tudo: se o
                 // resumo falhar depois, a transcrição (que é o caro) já está a salvo.
-                if let pastaSessao { SessionExporter.descartarSessao(pastaSessao) }
+                if let pastaSessao, !manterAudio { SessionExporter.descartarSessao(pastaSessao) }
                 let modo = modoResumo
                 onMensagem?("Transcrição salva (\(caminhoTranscricao.lastPathComponent)). Gerando resumo \(modo == .local ? "local" : "na nuvem")…")
 
@@ -376,16 +412,22 @@ final class RecordingController {
         }
     }
 
-    private func transcreverOuVazio(_ arquivo: URL?) async -> String {
-        guard let arquivo else { return "" }
+    /// Texto do canal e se houve ERRO (silêncio de verdade não é erro).
+    private func transcreverOuVazio(_ arquivo: URL?) async -> (String, falhou: Bool) {
+        guard let arquivo else { return ("", false) }
         do {
             // Usa o motor embutido no app (modelo já residente) em vez de abrir um
             // processo externo por arquivo — numa reunião de uma hora isso é a
             // diferença entre ~24 e ~70 minutos de espera pelo resumo.
-            return try await WhisperMotor.shared.transcreverArquivo(arquivo)
+            return (try await WhisperMotor.shared.transcreverArquivo(arquivo), false)
+        } catch WhisperMotor.MotorError.vazio {
+            return ("", false)
+        } catch TranscriptionError.vazio {
+            return ("", false)
         } catch {
             onMensagem?("Aviso: \(error)")
-            return ""
+            Diagnostico.registrar("reunião: transcrição falhou em \(arquivo.lastPathComponent): \(error)")
+            return ("", true)
         }
     }
 

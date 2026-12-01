@@ -112,12 +112,19 @@ var zonasDeRuido: [(Double, Double)] = []
 @MainActor func agora() -> Double { Double(audio.count) / 16000 }
 
 for (i, _) in frases.enumerated() {
-    // Antes de cada frase: silêncio quase total e ruído de sala, alternando a ordem.
-    let r = ruido(segundos: 6, amplitude: 0.02, semente: UInt64(i + 1))
-    let s = ruido(segundos: 3, amplitude: 0.001, semente: UInt64(100 + i))
-    let z0 = agora()
-    audio += i % 2 == 0 ? r + s : s + r
-    zonasDeRuido.append((z0 + 0.5, agora() - 0.5))
+    if i % 3 == 2 {
+        // A cada três, a frase vem colada na anterior (pausa de 0,8 s): as duas caem
+        // no MESMO bloco, e o horário da segunda depende do mapeamento de tempo
+        // dentro do bloco — é onde o resto do VAD do ditado errava.
+        audio += ruido(segundos: 0.8, amplitude: 0.001, semente: UInt64(200 + i))
+    } else {
+        // Antes da frase: silêncio quase total e ruído de sala, alternando a ordem.
+        let r = ruido(segundos: 6, amplitude: 0.02, semente: UInt64(i + 1))
+        let s = ruido(segundos: 3, amplitude: 0.001, semente: UInt64(100 + i))
+        let z0 = agora()
+        audio += i % 2 == 0 ? r + s : s + r
+        zonasDeRuido.append((z0 + 0.5, agora() - 0.5))
+    }
     frases[i].inicio = agora()
     audio += try amostras16k(URL(fileURLWithPath: "\(pasta)/\(frases[i].arquivo)"))
     frases[i].fim = agora()
@@ -125,6 +132,20 @@ for (i, _) in frases.enumerated() {
 let z0 = agora()
 audio += ruido(segundos: 20, amplitude: 0.02, semente: 999)   // 20 s finais só de ruído
 zonasDeRuido.append((z0 + 0.5, agora()))
+
+// O app transcreve a reunião no MESMO contexto que o ditado e o ao vivo usam,
+// com VAD ligado. Essas chamadas deixam no contexto uma tabela que remapeia os
+// horários (revisão de 01/12/2026). Simula um ditado antes, para o teste pegar isso.
+do {
+    var p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
+    p.print_realtime = false; p.print_progress = false
+    p.vad = true
+    let lang = strdup("pt"), vad = strdup(vadPath)
+    p.language = UnsafePointer(lang); p.vad_model_path = UnsafePointer(vad)
+    let ditado = try amostras16k(URL(fileURLWithPath: "\(pasta)/curta.wav"))
+    _ = ditado.withUnsafeBufferPointer { whisper_full(ctx, p, $0.baseAddress, Int32($0.count)) }
+    free(lang); free(vad)
+}
 
 print("REUNIÃO ARTIFICIAL — \(frases.count) frases, \(String(format: "%.0f", agora())) s de áudio\n")
 let t0 = Date()
@@ -150,7 +171,9 @@ var somaErros = 0, somaPalavras = 0
 
 for f in frases {
     // Tudo que começou dentro (ou perto) da frase pertence a ela.
-    let meus = trechos.filter { $0.inicio >= f.inicio - 2 && $0.inicio <= f.fim + 0.5 }
+    // (limite inferior: o fim da frase anterior, para frases coladas não se misturarem)
+    let anteriorFim = frases.last(where: { $0.fim <= f.inicio })?.fim ?? 0
+    let meus = trechos.filter { $0.inicio >= max(f.inicio - 2, anteriorFim - 0.3) && $0.inicio <= f.fim + 0.5 }
     let obtido = meus.map(\.texto).joined(separator: " ")
     let e = distancia(palavras(f.esperado), palavras(obtido))
     somaErros += e; somaPalavras += palavras(f.esperado).count
@@ -190,6 +213,19 @@ let regras: [(String, Bool)] = [
     ("só pontuação é vazio",
      FiltroDeFantasma.avaliar(texto: " ... ", confianca: 0.9, semFala: 0) == .vazio),
     ("horário acima de 1 h", TranscricaoLonga.horario(3725) == "1:02:05"),
+    ("'Obrigado.' real (confiança 0,7) passa",
+     FiltroDeFantasma.avaliar(texto: "Obrigado.", confianca: 0.7, semFala: 0.0) == .valido),
+    ("frase de legenda com 0,8 é fantasma",
+     FiltroDeFantasma.avaliar(texto: "Obrigado por assistir!", confianca: 0.8, semFala: 0.0) == .fantasma),
+    ("'Sim.' repetido 4 min depois fica",
+     FiltroDeFantasma.removerRepeticoes([TrechoTranscrito(inicio: 190, fim: 191, texto: "Sim."),
+                                         TrechoTranscrito(inicio: 465, fim: 466, texto: "Sim.")]).count == 2),
+    ("'Sim.' repetido 1 s depois sai",
+     FiltroDeFantasma.removerRepeticoes([TrechoTranscrito(inicio: 190, fim: 191, texto: "Sim."),
+                                         TrechoTranscrito(inicio: 192, fim: 193, texto: "Sim.")]).count == 1),
+    ("monólogo de 50 s vira blocos de até 28 s",
+     TranscricaoLonga.agrupar([(inicio: 10, fim: 60.8)]).allSatisfy { $0.fim - $0.inicio <= 28.001 }
+       && TranscricaoLonga.agrupar([(inicio: 10, fim: 60.8)]).count == 2),
 ]
 for (nome, ok) in regras where !ok { falhas.append("regra: \(nome)") }
 

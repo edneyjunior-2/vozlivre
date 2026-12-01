@@ -22,6 +22,10 @@ public struct ResumoDaTranscricao: Sendable {
     public var descartadosPorSilencio = 0
     public var descartadosPorFantasma = 0
     public var repeticoesRemovidas = 0
+    /// Blocos em que o `whisper_full` devolveu erro.
+    public var blocosComFalha = 0
+    /// O modelo do VAD não carregou: nada foi transcrito por ERRO, não por silêncio.
+    public var vadFalhou = false
 }
 
 /// Transcrição de gravações longas (Modo Reunião).
@@ -40,11 +44,12 @@ public enum TranscricaoLonga {
     // MARK: 1. Onde há fala
 
     /// Trechos com fala, em segundos.
-    public static func trechosDeFala(amostras: [Float], caminhoVAD: String) -> [(inicio: Double, fim: Double)] {
+    /// `nil` quando o VAD não carrega ou falha — diferente de "não havia fala" (`[]`).
+    public static func trechosDeFala(amostras: [Float], caminhoVAD: String) -> [(inicio: Double, fim: Double)]? {
         var cp = whisper_vad_default_context_params()
         cp.n_threads = Int32(max(2, min(8, ProcessInfo.processInfo.activeProcessorCount - 2)))
         cp.use_gpu = false   // o Silero é pequeno; na CPU não disputa a GPU com o Whisper
-        guard let vctx = whisper_vad_init_from_file_with_params(caminhoVAD, cp) else { return [] }
+        guard let vctx = whisper_vad_init_from_file_with_params(caminhoVAD, cp) else { return nil }
         defer { whisper_vad_free(vctx) }
 
         var vp = whisper_vad_default_params()
@@ -57,7 +62,7 @@ public enum TranscricaoLonga {
 
         guard let segs = amostras.withUnsafeBufferPointer({
             whisper_vad_segments_from_samples(vctx, vp, $0.baseAddress, Int32($0.count))
-        }) else { return [] }
+        }) else { return nil }
         defer { whisper_vad_free_segments(segs) }
 
         let duracao = Double(amostras.count) / Double(taxa)
@@ -81,7 +86,19 @@ public enum TranscricaoLonga {
                                duracaoMaxima: Double = 28,
                                pausaMaxima: Double = 2.0) -> [(inicio: Double, fim: Double)] {
         var blocos: [(inicio: Double, fim: Double)] = []
+        // O VAD do whisper.cpp junta de novo trechos com < 200 ms entre eles, então
+        // um monólogo pode chegar aqui com 50 s mesmo com `max_speech_duration_s`.
+        // Fatia em partes iguais de até `duracaoMaxima`.
+        var fatias: [(inicio: Double, fim: Double)] = []
         for f in falas {
+            let dur = f.fim - f.inicio
+            let n = max(1, Int((dur / duracaoMaxima).rounded(.up)))
+            let passo = dur / Double(n)
+            for k in 0..<n {
+                fatias.append((f.inicio + Double(k) * passo, k == n - 1 ? f.fim : f.inicio + Double(k + 1) * passo))
+            }
+        }
+        for f in fatias {
             if var ultimo = blocos.last,
                f.inicio - ultimo.fim <= pausaMaxima,
                f.fim - ultimo.inicio <= duracaoMaxima {
@@ -107,7 +124,10 @@ public enum TranscricaoLonga {
                                    progresso: ((Double) -> Void)? = nil,
                                    depurar: ((_ inicio: Double, _ texto: String, _ confianca: Float, _ semFala: Float, _ veredito: FiltroDeFantasma.Veredito) -> Void)? = nil) -> (trechos: [TrechoTranscrito], resumo: ResumoDaTranscricao) {
         var resumo = ResumoDaTranscricao()
-        let falas = trechosDeFala(amostras: amostras, caminhoVAD: caminhoVAD)
+        guard let falas = trechosDeFala(amostras: amostras, caminhoVAD: caminhoVAD) else {
+            resumo.vadFalhou = true
+            return ([], resumo)
+        }
         resumo.trechosDeFala = falas.count
         let blocos = agrupar(falas)
         resumo.blocos = blocos.count
@@ -115,6 +135,8 @@ public enum TranscricaoLonga {
         let cIdioma = strdup(idioma)
         let cPrompt = strdup(prompt)
         defer { free(cIdioma); free(cPrompt) }
+
+        zerarMapaDoVAD(ctx, caminhoVAD: caminhoVAD)
 
         var trechos: [TrechoTranscrito] = []
         for (n, bloco) in blocos.enumerated() {
@@ -140,6 +162,7 @@ public enum TranscricaoLonga {
             let status = amostras.withUnsafeBufferPointer { buf in
                 whisper_full(ctx, p, buf.baseAddress! + a, Int32(b - a))
             }
+            if status != 0 { resumo.blocosComFalha += 1 }
             if status == 0 {
                 let eot = whisper_token_eot(ctx)
                 for i in 0..<whisper_full_n_segments(ctx) {
@@ -183,6 +206,26 @@ public enum TranscricaoLonga {
         return (semRepeticao, resumo)
     }
 
+    /// Zera a tabela de horários que o VAD embutido deixa no contexto.
+    ///
+    /// `whisper_full_get_segment_t0/t1` remapeiam os tempos pela tabela da última
+    /// chamada com `vad = true` (o ditado e a transcrição ao vivo usam), e só uma nova
+    /// chamada com VAD a limpa. Sem isto, depois de um trecho ao vivo, os horários
+    /// dentro de cada bloco ficavam presos ao tamanho daquele trecho (achado da
+    /// revisão de 01/12/2026). Um segundo de silêncio com VAD limpa a tabela e
+    /// retorna sem rodar o modelo.
+    static func zerarMapaDoVAD(_ ctx: OpaquePointer, caminhoVAD: String) {
+        var p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
+        p.print_realtime = false
+        p.print_progress = false
+        p.vad = true
+        let cVAD = strdup(caminhoVAD)
+        defer { free(cVAD) }
+        p.vad_model_path = UnsafePointer(cVAD)
+        let silencio = [Float](repeating: 0, count: taxa)
+        _ = silencio.withUnsafeBufferPointer { whisper_full(ctx, p, $0.baseAddress, Int32($0.count)) }
+    }
+
     // MARK: 4. Texto final
 
     /// "[mm:ss] fala", uma por linha. Acima de uma hora, "[h:mm:ss]".
@@ -209,20 +252,28 @@ public enum FiltroDeFantasma {
 
     /// Frases que o modelo inventa em ruído, já normalizadas (sem acento, minúsculas,
     /// só letras, números e espaço).
-    public static let frasesFantasma: Set<String> = [
-        "obrigado", "obrigada", "obrigado a todos", "obrigada a todos",
+    ///
+    /// Duas listas, com rigor diferente. Frases de LEGENDA de vídeo quase nunca são
+    /// ditas numa reunião: só passam com o modelo muito seguro. Frases de CONVERSA
+    /// ("obrigado", "tchau") são ditas de verdade, e fala real curta e clara fica
+    /// entre 0,6 e 0,85 de confiança (medido na revisão de 01/12/2026): só caem com
+    /// confiança baixa, que é o padrão do que o modelo inventa no ruído.
+    public static let frasesDeLegenda: Set<String> = [
         "obrigado por assistir", "obrigada por assistir", "obrigado pela atencao",
-        "vamos la", "e ai", "e ai pessoal", "tchau", "tchau tchau", "ate mais",
-        "ate a proxima", "ate logo", "inscreva se no canal", "se inscreva no canal",
-        "deixe seu like", "legendas pela comunidade amara org",
-        "legenda por", "legendado por", "a cidade no brasil", "um dois tres quatro",
-        "o que e isso", "olha o que eu acho", "musica", "aplausos", "risos",
+        "inscreva se no canal", "se inscreva no canal", "deixe seu like",
+        "legendas pela comunidade amara org", "legenda por", "legendado por",
+        "a cidade no brasil", "musica", "aplausos", "risos",
         "sous titrage", "thank you", "thanks for watching", "you",
     ]
+    public static let frasesDeConversa: Set<String> = [
+        "obrigado", "obrigada", "obrigado a todos", "obrigada a todos",
+        "vamos la", "e ai", "e ai pessoal", "tchau", "tchau tchau", "ate mais",
+        "ate a proxima", "ate logo", "um dois tres quatro", "o que e isso",
+        "olha o que eu acho",
+    ]
 
-    /// Limites calibrados com a reunião de 01/12/2026 e a suíte `Testes/casos`.
-    /// Frase-fantasma conhecida só passa se o modelo estiver MUITO seguro.
-    public static let confiancaMinimaParaFraseConhecida: Float = 0.85
+    public static let confiancaMinimaLegenda: Float = 0.85
+    public static let confiancaMinimaConversa: Float = 0.6
     /// Regra do próprio Whisper (no_speech > 0,6 com confiança baixa = silêncio).
     public static let semFalaMaximo: Float = 0.6
     public static let confiancaMinimaComSemFalaAlto: Float = 0.5
@@ -231,16 +282,23 @@ public enum FiltroDeFantasma {
         let n = normalizar(texto)
         if n.isEmpty { return .vazio }
         if semFala > semFalaMaximo && confianca < confiancaMinimaComSemFalaAlto { return .silencio }
-        if frasesFantasma.contains(n) && confianca < confiancaMinimaParaFraseConhecida { return .fantasma }
+        if frasesDeLegenda.contains(n) && confianca < confiancaMinimaLegenda { return .fantasma }
+        if frasesDeConversa.contains(n) && confianca < confiancaMinimaConversa { return .fantasma }
         if temLaco(n) { return .fantasma }
         return .valido
     }
 
-    /// Tira repetição seguida do mesmo texto, mesmo vinda de blocos diferentes.
+    /// Até quantos segundos depois a mesma frase conta como repetição do modelo.
+    /// Mais longe que isso é a pessoa dizendo de novo ("Sim." às 03:10 e às 07:45).
+    public static let janelaDeRepeticao: Double = 8
+
+    /// Tira repetição seguida e PRÓXIMA do mesmo texto, mesmo vinda de blocos diferentes.
     public static func removerRepeticoes(_ trechos: [TrechoTranscrito]) -> [TrechoTranscrito] {
         var saida: [TrechoTranscrito] = []
         for t in trechos {
-            if let ultimo = saida.last, normalizar(ultimo.texto) == normalizar(t.texto) { continue }
+            if let ultimo = saida.last,
+               t.inicio - ultimo.fim <= janelaDeRepeticao,
+               normalizar(ultimo.texto) == normalizar(t.texto) { continue }
             saida.append(t)
         }
         return saida

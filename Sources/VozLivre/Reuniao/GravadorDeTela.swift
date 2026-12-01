@@ -9,16 +9,23 @@ import AppKit
 /// o vídeo falhar, a reunião continua sendo gravada e transcrita normalmente.
 ///
 /// As janelas do próprio VozLivre (dicas ao vivo, painel) ficam fora do vídeo.
+///
+/// Quem chama deve SERIALIZAR `iniciar`/`parar` (o `RecordingController` usa uma
+/// fila de tarefas). Mesmo assim, cada `parar` retira o seu stream de forma atômica
+/// e só espera o fim do SEU arquivo, para um início e uma parada sobrepostos nunca
+/// deixarem um vídeo sem fechar.
 final class GravadorDeTela: NSObject, @unchecked Sendable {
     private var stream: SCStream?
     private var saida: SCRecordingOutput?
-    private var aoTerminar: CheckedContinuation<Void, Never>?
+    /// Uma espera por gravação, casada pelo próprio `SCRecordingOutput`.
+    private var esperas: [ObjectIdentifier: CheckedContinuation<Void, Never>] = [:]
+    private var _arquivos: [URL] = []
     private let lock = NSLock()
 
-    /// Arquivos gravados nesta reunião (um por trecho entre pausas).
-    private(set) var arquivos: [URL] = []
     var onErro: ((String) -> Void)?
 
+    /// Arquivos gravados nesta reunião (um por trecho entre pausas).
+    var arquivos: [URL] { lock.withLock { _arquivos } }
     var gravando: Bool { lock.withLock { stream != nil } }
 
     func iniciar(destino: URL) async throws {
@@ -41,7 +48,7 @@ final class GravadorDeTela: NSObject, @unchecked Sendable {
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 48000
         config.channelCount = 2
-        config.captureMicrophone = true
+        config.captureMicrophone = true   // entra misturado ao som do Mac (testado em 01/12/2026)
 
         let rc = SCRecordingOutputConfiguration()
         rc.outputURL = destino
@@ -53,56 +60,68 @@ final class GravadorDeTela: NSObject, @unchecked Sendable {
         try novoStream.addRecordingOutput(novaSaida)
         try await novoStream.startCapture()
 
-        lock.withLock {
+        // Se havia um stream antigo (não deveria, com a fila), ele é parado em vez de
+        // ficar órfão gravando.
+        let antigo: (SCStream, SCRecordingOutput)? = lock.withLock {
+            let a = stream.flatMap { s in saida.map { (s, $0) } }
             stream = novoStream
             saida = novaSaida
-            arquivos.append(destino)
+            _arquivos.append(destino)
+            return a
         }
+        if let antigo { await encerrar(antigo.0, antigo.1) }
     }
 
     /// Para e espera o arquivo ser fechado (até 10 s), para o .mp4 não ficar truncado.
     func parar() async {
-        guard let s = lock.withLock({ stream }) else { return }
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            lock.withLock { aoTerminar = c }
-            Task {
-                try? await s.stopCapture()
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
-                self.liberarEspera()   // rede de segurança se o aviso de fim não vier
-            }
-        }
-        lock.withLock {
+        // Retira o stream ATÔMICAMENTE no início: um `iniciar` concorrente grava o
+        // seu sem ser apagado por esta parada.
+        let atual: (SCStream, SCRecordingOutput)? = lock.withLock {
+            let a = stream.flatMap { s in saida.map { (s, $0) } }
             stream = nil
             saida = nil
+            return a
+        }
+        guard let atual else { return }
+        await encerrar(atual.0, atual.1)
+    }
+
+    func recomecar() { lock.withLock { _arquivos.removeAll() } }
+
+    private func encerrar(_ s: SCStream, _ out: SCRecordingOutput) async {
+        let chave = ObjectIdentifier(out)
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.withLock { esperas[chave] = c }
+            Task {
+                try? await s.stopCapture()
+                // Rede de segurança se o aviso de fim não vier: libera só ESTA espera.
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                self.liberar(chave)
+            }
         }
     }
 
-    func recomecar() { lock.withLock { arquivos.removeAll() } }
-
-    private func liberarEspera() {
-        let c: CheckedContinuation<Void, Never>? = lock.withLock {
-            let atual = aoTerminar
-            aoTerminar = nil
-            return atual
-        }
+    private func liberar(_ chave: ObjectIdentifier) {
+        let c = lock.withLock { esperas.removeValue(forKey: chave) }
         c?.resume()
     }
 }
 
 extension GravadorDeTela: SCRecordingOutputDelegate {
     func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
-        liberarEspera()
+        liberar(ObjectIdentifier(recordingOutput))
     }
 
     func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
         onErro?(error.localizedDescription)
-        liberarEspera()
+        liberar(ObjectIdentifier(recordingOutput))
     }
 }
 
 extension GravadorDeTela: SCStreamDelegate {
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         onErro?(error.localizedDescription)
-        liberarEspera()
+        // A espera desta gravação (se houver) é liberada pelo aviso do
+        // SCRecordingOutput ou pelo limite de 10 s.
     }
 }
