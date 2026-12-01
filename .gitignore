@@ -20,3 +20,9 @@ Vendor/
 diagnostico.log
 diario.tsv
 ultimo-ditado.wav
+
+# Material privado: fica só neste Mac (repositório público)
+# - trechos da reunião real de 27/10
+Testes/jev/
+# - áudios de voz da suíte de qualidade (os testes rodam localmente)
+Testes/casos/*.wav
